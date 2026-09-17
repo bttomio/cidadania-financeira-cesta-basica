@@ -1,0 +1,27 @@
+# Dados de coleta (planilhas brutas por cidade) e resultados gerados por dados.R
+# Cada cidade/instituição gera os seus a partir da própria coleta.
+data/
+*.xlsx
+*.xls
+CT.rds
+VAR_PROD.rds
+PRECOS.rds
+
+# Arquivos de ambiente / sessão do R e RStudio
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+*.Rproj
+
+# renv (se o projeto passar a usar controle de dependências)
+renv/library/
+renv/local/
+renv/staging/
+
+# Sistema operacional
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
