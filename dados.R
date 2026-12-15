@@ -50,7 +50,22 @@ cidades <- c(
 )
 
 month_order <- c("Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho",
-                  "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro")
+                 "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro")
+
+MONTH_ABBR_NORM <- c(
+  JAN = "Janeiro",
+  FEV = "Fevereiro",
+  MAR = "Março",
+  ABR = "Abril",
+  MAI = "Maio",
+  JUN = "Junho",
+  JUL = "Julho",
+  AGO = "Agosto",
+  SET = "Setembro",
+  OUT = "Outubro",
+  NOV = "Novembro",
+  DEZ = "Dezembro"
+)
 
 # Data limite: não gera meses "futuros" na expansão do calendário
 data_atual <- Sys.Date()
@@ -76,7 +91,7 @@ criar_todos_meses <- function(anos, cidade, produtos = NULL) {
     expand.grid(Ano = anos, Mês = month_order, Cidade = cidade, Produto = produtos,
                 stringsAsFactors = FALSE)
   }
-
+  
   grid %>%
     mutate(Mês_num = match(Mês, month_order),
            Data = as.Date(paste(Ano, Mês_num, "01", sep = "-"))) %>%
@@ -95,21 +110,87 @@ construir_periodo <- function(ano, mes) {
   as.Date(paste(ano, match(as.character(mes), month_order), "01", sep = "-"))
 }
 
+# Remove acentos comuns do português (sem depender de iconv, cujo
+# comportamento varia entre sistemas operacionais).
+remover_acentos <- function(x) {
+  padroes <- c("Á" = "A", "Â" = "A", "Ã" = "A", "À" = "A", "Ä" = "A",
+               "É" = "E", "Ê" = "E", "È" = "E", "Ë" = "E",
+               "Í" = "I", "Î" = "I", "Ì" = "I", "Ï" = "I",
+               "Ó" = "O", "Ô" = "O", "Õ" = "O", "Ò" = "O", "Ö" = "O",
+               "Ú" = "U", "Û" = "U", "Ù" = "U", "Ü" = "U",
+               "Ç" = "C")
+  for (de in names(padroes)) x <- gsub(de, padroes[[de]], x, fixed = TRUE)
+  x
+}
+
+# Versão de month_order em maiúsculas e sem acento, para comparação
+MONTH_ORDER_NORM <- remover_acentos(toupper(month_order))
+
+# Converte diferentes formas de escrever o mês (nome completo em
+# qualquer capitalização/acentuação, número com ou sem zero à
+# esquerda, ex.: "SETEMBRO", "setembro", "Setembro", "9", "09") para
+# o nome padronizado usado em `month_order` (ex.: "Setembro"). Retorna
+# NA e avisa se não reconhecer o valor, em vez de falhar silenciosamente.
+normalizar_mes <- function(x) {
+  x <- trimws(x)
+  
+  # Formato numérico: "9", "09", "9.0" etc.
+  if (grepl("^[0-9]{1,2}(\\.0+)?$", x)) {
+    num <- as.integer(round(as.numeric(x)))
+    if (!is.na(num) && num >= 1 && num <= 12) return(month_order[num])
+    warning(sprintf("Número de mês inválido: '%s'.", x))
+    return(NA_character_)
+  }
+  
+  # Formato texto: ignora maiúsculas/minúsculas e acentos
+  x_norm <- remover_acentos(toupper(x))
+  
+  idx <- match(x_norm, MONTH_ORDER_NORM)
+  
+  if (!is.na(idx)) {
+    return(month_order[idx])
+  }
+  
+  # tenta abreviações (JAN, FEV, MAR...)
+  if (x_norm %in% names(MONTH_ABBR_NORM)) {
+    return(MONTH_ABBR_NORM[[x_norm]])
+  }
+  
+  warning(sprintf(
+    "Mês não reconhecido: '%s'. Verifique o cabeçalho da planilha.",
+    x
+  ))
+  
+  NA_character_
+}
+
+# Normalizar nomes de mercados
+normalizar_mercado <- function(x) {
+  
+  x %>%
+    trimws() %>%                         # remove espaços extras
+    remover_acentos() %>%                # remove acentos
+    toupper() %>%                        # caixa única
+    gsub("[[:punct:]]", "", .) %>%
+    gsub("\\s+", " ", .) %>%
+    sub(" .*", "", .)
+  
+}
 # Extrai Mês/Ano (do cabeçalho da 5ª coluna) e o nome do mercado (do
 # cabeçalho da 2ª coluna) de uma planilha bruta, e organiza as colunas.
 processar_planilha <- function(tbl, cidade) {
-  col_mes_ano <- names(tbl)[5]   # ex.: "Setembro / 2026"
+  col_mes_ano <- names(tbl)[5]   # ex.: "Setembro / 2026", "SETEMBRO/2026", "09/2026"
   col_mercado <- names(tbl)[2]   # nome do mercado pesquisado
-
-  partes <- str_split(col_mes_ano, "/")[[1]]
-
+  
+  partes <- trimws(str_split(col_mes_ano, "/")[[1]])
+  
   novas_colunas <- tibble(
-    `Mês`   = rep(trimws(partes[1]), nrow(tbl)),
+    `Mês`   = rep(normalizar_mes(partes[1]), nrow(tbl)),
     Ano     = rep(trimws(partes[2]), nrow(tbl)),
     Cidade  = rep(cidade, nrow(tbl)),
     Mercado = rep(col_mercado, nrow(tbl))
   )
-
+  
   bind_cols(tbl, novas_colunas) %>%
     select(-c(2:8)) %>%
     rename(
@@ -129,19 +210,24 @@ processar_planilha <- function(tbl, cidade) {
 # estiver vazia, para que o pipeline possa seguir para as demais cidades.
 ler_planilhas_cidade <- function(pasta, cidade, data_dir = DATA_DIR) {
   caminho <- file.path(data_dir, pasta)
-
+  
   if (!dir.exists(caminho)) {
     warning(sprintf("Pasta '%s' não encontrada — cidade '%s' ignorada.", caminho, cidade))
     return(NULL)
   }
-
-  file_paths <- list.files(path = caminho, pattern = "\\.xlsx$", full.names = TRUE)
-
+  
+  file_paths <- list.files(
+    path = caminho,
+    pattern = "\\.xlsx$",
+    full.names = TRUE,
+    ignore.case = TRUE
+  )
+  
   if (length(file_paths) == 0) {
     warning(sprintf("Nenhuma planilha .xlsx em '%s' — cidade '%s' ignorada.", caminho, cidade))
     return(NULL)
   }
-
+  
   map_dfr(file_paths, ~ processar_planilha(read_excel(.x), cidade))
 }
 
@@ -183,7 +269,7 @@ expandir_cesta <- function(cesta) {
   anos   <- unique(trimws(cesta$Ano))
   cidade <- unique(cesta$Cidade)
   todos_meses <- criar_todos_meses(anos, cidade)
-
+  
   full_join(cesta, todos_meses, by = c("Ano", "Mês", "Cidade")) %>%
     distinct(Ano, Mês, Cidade, .keep_all = TRUE) %>%
     mutate(Mês = factor(Mês, levels = month_order)) %>%
@@ -200,12 +286,12 @@ expandir_cesta <- function(cesta) {
 calcular_var_prod <- function(med_prod) {
   var_prod <- med_prod %>%
     select(Cidade, Ano, Mês, Produto, `Média (produto)` = Total)
-
+  
   anos     <- unique(trimws(var_prod$Ano))
   cidade   <- unique(var_prod$Cidade)
   produtos <- unique(var_prod$Produto)
   todos_meses <- criar_todos_meses(anos, cidade, produtos)
-
+  
   todos_meses %>%
     left_join(var_prod, by = c("Ano", "Mês", "Cidade", "Produto")) %>%
     arrange(Produto, Ano, Mês) %>%
@@ -233,17 +319,16 @@ calcular_precos <- function(med_prod) {
 # para uma única cidade. Retorna NULL se não houver dados para ela.
 processar_cidade <- function(pasta, cidade, data_dir = DATA_DIR) {
   message(sprintf("Processando %s...", cidade))
-
+  
   df_bruto <- ler_planilhas_cidade(pasta, cidade, data_dir)
   if (is.null(df_bruto)) return(NULL)
-
+  
   df_bruto <- df_bruto %>%
     mutate(
-      Mercado = str_to_title(Mercado),
-      Mercado = gsub("Komprao", "Komprão", Mercado),
+      Mercado = normalizar_mercado(Mercado),
       Produto = gsub("Açucar Refinado", "Açúcar Refinado", Produto)
     )
-
+  
   df_cidade <- df_bruto %>%
     left_join(quantidade_data, by = "Produto") %>%
     mutate(
@@ -251,9 +336,9 @@ processar_cidade <- function(pasta, cidade, data_dir = DATA_DIR) {
       Mês   = factor(Mês, levels = month_order)
     ) %>%
     arrange(Ano, Mês)
-
+  
   med_prod <- calcular_media_produto(df_cidade)
-
+  
   list(
     CT       = expandir_cesta(calcular_cesta(med_prod)),
     VAR_PROD = calcular_var_prod(med_prod),
